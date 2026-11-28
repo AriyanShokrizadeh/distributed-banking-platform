@@ -1,0 +1,61 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: banking
+
+resources:
+  - k8s/namespace.yaml
+  - k8s/databases.yaml
+  - k8s/app/bank-a.yaml
+  - k8s/app/bank-b.yaml
+  - k8s/app/coordinator.yaml
+  - k8s/app/gateway.yaml
+  - k8s/hpa.yaml
+  - k8s/network-policy.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+secretGenerator:
+  - name: banking-secret
+    envs: [.env]
+
+configMapGenerator:
+  - name: db-a-init
+    files:
+      - 01_schema.sql=database/banking_schema.sql
+      - 02_seed.sql=database/seed_a.sql
+    literals:
+      - 03_grant.sql=GRANT ALL ON ALL TABLES IN SCHEMA public TO banking;
+
+  - name: db-b-init
+    files:
+      - 01_schema.sql=database/banking_schema.sql
+      - 02_seed.sql=database/seed_b.sql
+    literals:
+      - 03_grant.sql=GRANT ALL ON ALL TABLES IN SCHEMA public TO banking;
+
+  - name: db-coordinator-init
+    files:
+      - 01_schema.sql=database/coordinator_schema.sql
+    literals:
+      - 03_grant.sql=GRANT ALL ON ALL TABLES IN SCHEMA public TO coordinator;
+
+patches:
+  - path: k8s/app/common.yaml
+    target:
+      group: apps
+      kind: Deployment
+      name: bank-a|bank-b|coordinator|gateway
+
+  - path: k8s/app/bank-common.yaml
+    target:
+      group: apps
+      kind: Deployment
+      name: bank-a|bank-b
+
+  - path: k8s/database-common.yaml
+    target:
+      group: postgresql.cnpg.io
+      kind: Cluster
+      name: db-a|db-b|db-coordinator
