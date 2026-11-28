@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from shared.contracts import PositiveAmount, request_fingerprint
+from shared.contracts import PositiveAmount, request_fingerprint, transfer_payload
 
 RequestHash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
@@ -31,11 +31,7 @@ class DecisionMessage(BaseModel):
 def transfer_hash(source: str, destination: str, amount_minor: int) -> str:
     return request_fingerprint(
         "CROSS_SHARD_TRANSFER",
-        {
-            "source_account": source,
-            "destination_account": destination,
-            "amount_minor": amount_minor,
-        },
+        transfer_payload(source, destination, amount_minor),
     )
 
 

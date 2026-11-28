@@ -53,8 +53,12 @@ def observe(app: FastAPI, service: str) -> None:
             route = request.scope.get("route")
             template = getattr(route, "path", "unmatched")
             HTTP_REQUESTS.labels(service, request.method, template, str(status)).inc()
-            HTTP_SECONDS.labels(service, request.method, template).observe(time.monotonic() - start)
+            HTTP_SECONDS.labels(service, request.method, template).observe(
+                time.monotonic() - start
+            )
 
     @app.get("/metrics", include_in_schema=False)
     def prometheus_metrics() -> Response:
-        return Response(content=generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
+        return Response(
+            content=generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST
+        )

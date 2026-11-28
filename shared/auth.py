@@ -9,7 +9,9 @@ from fastapi import Header, HTTPException
 
 def require_internal(token: str = Header(default="", alias="X-Internal-Token")) -> None:
     expected = os.getenv("INTERNAL_API_TOKEN", "")
-    if not expected or not hmac.compare_digest(token, expected):
+    if not expected or not hmac.compare_digest(
+        token.encode("utf-8"), expected.encode("utf-8")
+    ):
         raise HTTPException(403, detail={"code": "INTERNAL_ONLY"})
 
 

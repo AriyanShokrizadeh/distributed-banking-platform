@@ -20,6 +20,22 @@ class TransferRequest(AmountRequest):
     destination_account: str
 
 
+def validate_amount(amount_minor: int) -> None:
+    """Protect service functions called outside HTTP request validation."""
+    if type(amount_minor) is not int or not 0 < amount_minor <= MAX_TRANSFER_AMOUNT:
+        raise ValueError("Invalid amount")
+
+
+def transfer_payload(
+    source: str, destination: str, amount_minor: int
+) -> dict[str, Any]:
+    return {
+        "source_account": source,
+        "destination_account": destination,
+        "amount_minor": amount_minor,
+    }
+
+
 def balance_limits(delta: int) -> tuple[int, int]:
     """Starting balance range for a nonnegative signed BIGINT update."""
     return max(0, -delta), MAX_BIGINT - max(0, delta)

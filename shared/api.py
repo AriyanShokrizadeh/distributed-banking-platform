@@ -7,8 +7,6 @@ from uuid import UUID
 from fastapi import Header
 from fastapi.responses import JSONResponse
 
-from shared.auth import internal_headers as internal_headers, require_internal as require_internal
-
 IdempotencyKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 
 
