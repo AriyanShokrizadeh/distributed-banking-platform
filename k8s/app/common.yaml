@@ -1,0 +1,30 @@
+- op: add
+  path: /spec/template/metadata/annotations
+  value:
+    prometheus.io/scrape: 'true'
+    prometheus.io/path: /metrics
+    prometheus.io/port: '8000'
+- op: add
+  path: /spec/template/spec/containers/0/imagePullPolicy
+  value: IfNotPresent
+- op: add
+  path: /spec/template/spec/containers/0/ports
+  value:
+    - containerPort: 8000
+- op: add
+  path: /spec/template/spec/containers/0/readinessProbe
+  value:
+    httpGet: {path: /health/ready, port: 8000}
+    periodSeconds: 5
+- op: add
+  path: /spec/template/spec/containers/0/livenessProbe
+  value:
+    httpGet: {path: /health/live, port: 8000}
+    initialDelaySeconds: 10
+    periodSeconds: 10
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: INTERNAL_API_TOKEN
+    valueFrom:
+      secretKeyRef: {name: banking-secret, key: INTERNAL_API_TOKEN}

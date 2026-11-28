@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: coordinator
+spec:
+  selector:
+    app: coordinator
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coordinator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: coordinator
+  template:
+    metadata:
+      labels:
+        app: coordinator
+    spec:
+      containers:
+        - name: coordinator
+          image: coordinator-banking-platform:local
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
+          env:
+            - name: SHARD_MAP_PATH
+              value: /app/config/shard_map.k8s.json
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: db-coordinator-app, key: uri}
