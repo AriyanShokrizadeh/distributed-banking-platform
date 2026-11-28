@@ -1,0 +1,53 @@
+# A separate external bucket prefix for each database; replace the example bucket
+# with one outside all three VMs BEFORE applying this optional overlay.
+# Create the 'backup-s3-credentials' Secret in namespace banking (not in Git).
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: db-a-store
+spec:
+  configuration:
+    destinationPath: s3://REPLACE_WITH_BACKUP_BUCKET/distributed-banking/db-a/
+    s3Credentials:
+      accessKeyId:
+        name: backup-s3-credentials
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: backup-s3-credentials
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: db-b-store
+spec:
+  configuration:
+    destinationPath: s3://REPLACE_WITH_BACKUP_BUCKET/distributed-banking/db-b/
+    s3Credentials:
+      accessKeyId:
+        name: backup-s3-credentials
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: backup-s3-credentials
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: db-coordinator-store
+spec:
+  configuration:
+    destinationPath: s3://REPLACE_WITH_BACKUP_BUCKET/distributed-banking/db-coordinator/
+    s3Credentials:
+      accessKeyId:
+        name: backup-s3-credentials
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: backup-s3-credentials
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: gzip

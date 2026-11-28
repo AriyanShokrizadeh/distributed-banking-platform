@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: banking
+resources:
+  - ../bonus1
+  - objectstores.yaml
+  - scheduled-backups.yaml
+patches:
+  - path: patches/db-a-backup.yaml
+    target:
+      kind: Cluster
+      name: db-a
+  - path: patches/db-b-backup.yaml
+    target:
+      kind: Cluster
+      name: db-b
+  - path: patches/db-coordinator-backup.yaml
+    target:
+      kind: Cluster
+      name: db-coordinator
