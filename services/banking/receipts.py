@@ -14,11 +14,17 @@ from psycopg_pool import ConnectionPool
 
 from shared.api import Result, error
 from shared.contracts import request_fingerprint
+from shared.database import durable_transaction
 
 AccountCursor = Cursor[dict[str, Any]]
 
 
-def replay_receipt(cursor: AccountCursor, key: UUID, fingerprint: str, operation: str) -> Result:
+def replay_receipt(
+    cursor: AccountCursor,
+    key: UUID,
+    fingerprint: str,
+    operation: str,
+) -> Result:
     """Return a stored response or reject reuse of a key for another request."""
     receipt = cursor.execute(
         """
@@ -66,7 +72,7 @@ def execute_once(
 
     with (
         pool.connection() as conn,
-        conn.transaction(),
+        durable_transaction(conn),
         conn.cursor(row_factory=dict_row) as cursor,
     ):
         inserted = cursor.execute(
@@ -81,7 +87,10 @@ def execute_once(
         ).fetchone()
 
         if inserted is None:
-            return replay_receipt(cursor, key, fingerprint, operation)
+            result = replay_receipt(cursor, key, fingerprint, operation)
+            # Force a WAL commit even when replay only reads a saved receipt.
+            cursor.execute("SELECT pg_logical_emit_message(true, 'banking', 'replay')")
+            return result
 
         result = mutation(cursor)
         _save_receipt(cursor, key, result)

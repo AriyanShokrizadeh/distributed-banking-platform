@@ -25,12 +25,17 @@ def live() -> dict[str, str]:
 def ready(request: Request) -> dict[str, str]:
     try:
         with request.app.state.pool.connection() as conn:
-            row = conn.execute("SHOW max_prepared_transactions").fetchone()
-            enabled = row is not None and int(row[0]) > 0
+            row = conn.execute(
+                "SELECT NOT pg_is_in_recovery(), "
+                "current_setting('max_prepared_transactions')::int > 0"
+            ).fetchone()
+            writable, enabled = row if row is not None else (False, False)
 
     except (DatabaseError, PoolTimeout) as exc:
         raise HTTPException(503, detail="Database unavailable") from exc
 
+    if not writable:
+        raise HTTPException(503, detail="Database is not primary")
     if not enabled:
         raise HTTPException(503, detail="PostgreSQL 2PC is disabled")
     return {

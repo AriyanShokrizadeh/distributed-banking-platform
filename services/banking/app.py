@@ -4,23 +4,18 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from psycopg_pool import ConnectionPool
 
-from shared.observability import observe
 from services.banking.config import settings
 from services.banking.health import router as health
 from services.banking.routes import router
+from shared.database import database_pool
+from shared.observability import observe
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    with ConnectionPool(
-        settings.require_database_url(),
-        min_size=1,
-        max_size=16,
-        timeout=5,
-        kwargs={"autocommit": True},
-    ) as pool:
+    settings.require_token()
+    with database_pool(settings.require_database_url()) as pool:
         app.state.pool = pool
         yield
 

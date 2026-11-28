@@ -1,5 +1,6 @@
 """Internal HTTP endpoints and shard-level validation."""
 
+import logging
 from collections.abc import Callable
 from uuid import UUID
 
@@ -8,7 +9,7 @@ from fastapi.responses import Response
 from psycopg import Error as DatabaseError
 from psycopg_pool import ConnectionPool, PoolTimeout
 
-from services.banking import accounts, participant, transfers
+from services.banking import accounts, participant
 from services.banking.config import settings
 from shared.api import IdempotencyKey, Result, as_response
 from shared.auth import require_internal
@@ -16,6 +17,7 @@ from shared.contracts import AmountRequest, TransferRequest
 from shared.sharding import ShardRouteError, account_number
 from shared.two_phase import DecisionMessage, PrepareMessage
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal", dependencies=[Depends(require_internal)])
 
 
@@ -38,11 +40,14 @@ def check_owner(account_id: str) -> None:
         )
 
 
-def run_operation(request: Request, operation: Callable[[ConnectionPool], Result]) -> Response:
+def run_operation(
+    request: Request, operation: Callable[[ConnectionPool], Result]
+) -> Response:
     """Run one banking operation and attach shard metadata to its response."""
     try:
         result = operation(request.app.state.pool)
     except (DatabaseError, PoolTimeout) as exc:
+        logger.warning("Banking database operation failed: %s", type(exc).__name__)
         raise HTTPException(
             503,
             detail={
@@ -92,7 +97,9 @@ def deposit(
     request: Request,
     idempotency_key: IdempotencyKey,
 ) -> Response:
-    return change_account_balance(account_id, payload, request, idempotency_key, "DEPOSIT")
+    return change_account_balance(
+        account_id, payload, request, idempotency_key, "DEPOSIT"
+    )
 
 
 @router.post("/accounts/{account_id}/withdrawals")
@@ -102,7 +109,9 @@ def withdraw(
     request: Request,
     idempotency_key: IdempotencyKey,
 ) -> Response:
-    return change_account_balance(account_id, payload, request, idempotency_key, "WITHDRAW")
+    return change_account_balance(
+        account_id, payload, request, idempotency_key, "WITHDRAW"
+    )
 
 
 @router.post("/transfers/local")
@@ -115,7 +124,7 @@ def transfer_local(
     check_owner(payload.destination_account)
     return run_operation(
         request,
-        lambda pool: transfers.local_transfer(
+        lambda pool: accounts.local_transfer(
             pool,
             payload.source_account,
             payload.destination_account,
@@ -141,7 +150,9 @@ def prepare_2pc(payload: PrepareMessage, request: Request) -> Response:
     )
 
 
-def handle_decision(payload: DecisionMessage, request: Request, decision: str) -> Response:
+def handle_decision(
+    payload: DecisionMessage, request: Request, decision: str
+) -> Response:
     return run_operation(
         request,
         lambda pool: participant.decide(pool, settings.shard_id, payload, decision),
@@ -162,5 +173,7 @@ def abort_2pc(payload: DecisionMessage, request: Request) -> Response:
 def status_2pc(transaction_id: UUID, request: Request) -> Response:
     return run_operation(
         request,
-        lambda pool: Result(200, participant.status(pool, settings.shard_id, transaction_id)),
+        lambda pool: Result(
+            200, participant.status(pool, settings.shard_id, transaction_id)
+        ),
     )

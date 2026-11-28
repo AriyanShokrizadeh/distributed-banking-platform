@@ -11,15 +11,52 @@ from psycopg import Connection, sql
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
-from services.banking.accounts import update_balance
-from services.banking.participant_state import transaction_mutex, transaction_state
+from services.banking.accounts import balance_change_error, update_balance
 from shared.api import Result
+from shared.database import (
+    advisory_lock,
+    confirm_durability,
+    durable_transaction,
+    replication_guard,
+)
 from shared.two_phase import (
     DECISION_OUTCOME,
     DecisionMessage,
     PrepareMessage,
+    gid_prefix,
     prepared_gid,
 )
+
+
+def transaction_state(
+    conn: Connection,
+    shard: str,
+    txid: UUID,
+) -> tuple[str, str | None]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        row = cursor.execute(
+            """
+            SELECT outcome, request_hash
+            FROM participant_outcomes
+            WHERE transaction_id = %s
+            """,
+            (txid,),
+        ).fetchone()
+
+        if row is not None:
+            return row["outcome"], row["request_hash"]
+
+        prepared = cursor.execute(
+            "SELECT gid FROM pg_prepared_xacts "
+            "WHERE database = current_database() AND gid LIKE %s LIMIT 2",
+            (gid_prefix(shard, txid) + "%",),
+        ).fetchall()
+
+        if len(prepared) > 1:
+            return "CONFLICT", None
+        if prepared:
+            return "PREPARED", prepared[0]["gid"]
+        return "UNKNOWN", None
 
 
 def vote_result(status: int, vote: str, **details: str) -> Result:
@@ -27,7 +64,9 @@ def vote_result(status: int, vote: str, **details: str) -> Result:
     return Result(status, {"vote": vote, **details})
 
 
-def record_outcome(conn: Connection, message: PrepareMessage, outcome: str) -> None:
+def record_outcome(
+    conn: Connection, message: PrepareMessage | DecisionMessage, outcome: str
+) -> None:
     """Write the outcome in the same transaction as its balance mutation."""
     conn.execute(
         """
@@ -38,34 +77,35 @@ def record_outcome(conn: Connection, message: PrepareMessage, outcome: str) -> N
     )
 
 
-def refusal_reason(conn: Connection, account_id: str, delta: int) -> str:
-    """Distinguish a missing account from a debit/credit constraint failure."""
-    exists = conn.execute("SELECT 1 FROM accounts WHERE account_id = %s", (account_id,)).fetchone()
-    if exists is None:
-        return "ACCOUNT_NOT_FOUND"
-    return "INSUFFICIENT_FUNDS" if delta < 0 else "BALANCE_OVERFLOW"
-
-
 def prepare_new(conn: Connection, message: PrepareMessage, gid: str) -> Result:
     """Attempt a new vote; persist a NO or leave a durable prepared YES.
 
     Explicit SQL BEGIN/COMMIT is required because PREPARE TRANSACTION must
     terminate the transaction without psycopg managing a nested transaction.
     """
-    delta = -message.amount_minor if message.operation == "DEBIT" else message.amount_minor
+    delta = (
+        -message.amount_minor if message.operation == "DEBIT" else message.amount_minor
+    )
 
     conn.execute("BEGIN")
     try:
+        conn.execute("SET LOCAL synchronous_commit = 'on'")
         conn.execute("SET LOCAL lock_timeout = '12s'")
         conn.execute("SET LOCAL statement_timeout = '20s'")
         with conn.cursor(row_factory=dict_row) as cursor:
             balance = update_balance(cursor, message.account_id, delta)
 
-        if balance is None:
-            reason = refusal_reason(conn, message.account_id, delta)
+            failure = (
+                balance_change_error(cursor, message.account_id, delta)
+                if balance is None
+                else None
+            )
+        if failure is not None:
             record_outcome(conn, message, "ABORTED")
-            conn.execute("COMMIT")
-            return vote_result(200, "NO", reason=reason)
+            conn.execute("SET LOCAL statement_timeout = 0")
+            with replication_guard(conn):
+                conn.execute("COMMIT")
+            return vote_result(200, "NO", reason=failure.body["error"]["code"])
 
         conn.execute(
             """
@@ -75,7 +115,9 @@ def prepare_new(conn: Connection, message: PrepareMessage, gid: str) -> Result:
             (message.transaction_id, message.account_id, delta),
         )
         record_outcome(conn, message, "COMMITTED")
-        conn.execute(sql.SQL("PREPARE TRANSACTION {}").format(sql.Literal(gid)))
+        conn.execute("SET LOCAL statement_timeout = 0")
+        with replication_guard(conn):
+            conn.execute(sql.SQL("PREPARE TRANSACTION {}").format(sql.Literal(gid)))
         return vote_result(200, "YES", state="PREPARED")
     except BaseException:
         with suppress(Exception):
@@ -88,17 +130,19 @@ def prepare(pool: ConnectionPool, shard: str, message: PrepareMessage) -> Result
     txid = message.transaction_id
     gid = prepared_gid(shard, txid, message.request_hash)
 
-    with pool.connection() as conn, transaction_mutex(conn, shard, txid):
+    with pool.connection() as conn, advisory_lock(conn, f"participant-{shard}", txid):
         state, stored = transaction_state(conn, shard, txid)
 
         if state in ("COMMITTED", "ABORTED"):
             if stored != message.request_hash:
                 return vote_result(409, "CONFLICT", state=state)
+            confirm_durability(conn)
             vote = "YES" if state == "COMMITTED" else "NO"
             return vote_result(200, vote, state=state)
 
         if state == "PREPARED":
             if stored == gid:
+                confirm_durability(conn)
                 return vote_result(200, "YES", state=state)
             return vote_result(409, "CONFLICT")
 
@@ -110,7 +154,8 @@ def prepare(pool: ConnectionPool, shard: str, message: PrepareMessage) -> Result
 def _finish_prepared(conn: Connection, gid: str, decision: str) -> None:
     """Apply the Coordinator's durable decision to one prepared transaction."""
     command = "COMMIT PREPARED" if decision == "COMMIT" else "ROLLBACK PREPARED"
-    conn.execute(sql.SQL(command + " {}").format(sql.Literal(gid)))
+    with replication_guard(conn):
+        conn.execute(sql.SQL(command + " {}").format(sql.Literal(gid)))
 
 
 def _remember_abort(conn: Connection, message: DecisionMessage) -> None:
@@ -125,7 +170,9 @@ def _remember_abort(conn: Connection, message: DecisionMessage) -> None:
     )
 
 
-def decide(pool: ConnectionPool, shard: str, message: DecisionMessage, decision: str) -> Result:
+def decide(
+    pool: ConnectionPool, shard: str, message: DecisionMessage, decision: str
+) -> Result:
     """Apply COMMIT/ABORT safely, including duplicate calls after a crash."""
     if decision not in DECISION_OUTCOME:
         raise ValueError("Invalid 2PC decision")
@@ -134,12 +181,15 @@ def decide(pool: ConnectionPool, shard: str, message: DecisionMessage, decision:
     gid = prepared_gid(shard, txid, message.request_hash)
     expected = DECISION_OUTCOME[decision]
 
-    with pool.connection() as conn, transaction_mutex(conn, shard, txid):
+    with pool.connection() as conn, advisory_lock(conn, f"participant-{shard}", txid):
         state, stored = transaction_state(conn, shard, txid)
 
         if state in ("COMMITTED", "ABORTED"):
             matches = stored == message.request_hash and state == expected
-            return vote_result(200 if matches else 409, "ACK" if matches else "CONFLICT", state=state)
+            if matches:
+                confirm_durability(conn)
+                return vote_result(200, "ACK", state=state)
+            return vote_result(409, "CONFLICT", state=state)
 
         if state not in ("UNKNOWN", "PREPARED"):
             return vote_result(409, "CONFLICT", state=state)
@@ -152,13 +202,16 @@ def decide(pool: ConnectionPool, shard: str, message: DecisionMessage, decision:
             _finish_prepared(conn, gid, decision)
 
         if decision == "ABORT":
-            _remember_abort(conn, message)
+            with durable_transaction(conn):
+                _remember_abort(conn, message)
+            # An earlier rollback may have completed only locally.
+            confirm_durability(conn)
 
         return vote_result(200, "ACK", state=expected)
 
 
 def status(pool: ConnectionPool, shard: str, txid: UUID) -> dict[str, str]:
     """Read a participant's durable state under the transaction lock."""
-    with pool.connection() as conn, transaction_mutex(conn, shard, txid):
+    with pool.connection() as conn, advisory_lock(conn, f"participant-{shard}", txid):
         state, _ = transaction_state(conn, shard, txid)
     return {"transaction_id": str(txid), "state": state, "shard": shard}
