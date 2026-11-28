@@ -12,6 +12,7 @@ from psycopg_pool import ConnectionPool
 
 from services.coordinator.state_machine import assert_decision_not_reversed
 from shared.contracts import TransferRequest
+from shared.database import durable_transaction
 from shared.observability import DECISIONS
 from shared.sharding import ShardMap
 from shared.two_phase import prepared_gid, transfer_hash
@@ -35,11 +36,16 @@ def _create_participants(
         INSERT INTO transaction_participants (transaction_id, shard_id, prepared_gid)
         VALUES (%s, %s, %s)
         """,
-        [(txid, shard, prepared_gid(shard, txid, fingerprint)) for shard in sorted(shards)],
+        [
+            (txid, shard, prepared_gid(shard, txid, fingerprint))
+            for shard in sorted(shards)
+        ],
     )
 
 
-def _existing_transaction_id(cursor: Cursor[dict[str, Any]], key: UUID, fingerprint: str) -> UUID:
+def _existing_transaction_id(
+    cursor: Cursor[dict[str, Any]], key: UUID, fingerprint: str
+) -> UUID:
     """Idempotent retry: accept only the exact original transfer."""
     stored = cursor.execute(
         """
@@ -52,7 +58,9 @@ def _existing_transaction_id(cursor: Cursor[dict[str, Any]], key: UUID, fingerpr
     if stored is None:
         raise RuntimeError("Transaction disappeared")
     if stored["request_hash"] != fingerprint:
-        raise IdempotencyConflict("Idempotency-Key reused with different transfer details")
+        raise IdempotencyConflict(
+            "Idempotency-Key reused with different transfer details"
+        )
     return stored["transaction_id"]
 
 
@@ -78,7 +86,7 @@ def create_transaction(
 
     with (
         pool.connection() as conn,
-        conn.transaction(),
+        durable_transaction(conn),
         conn.cursor(row_factory=dict_row) as cursor,
     ):
         row = cursor.execute(
@@ -105,7 +113,9 @@ def create_transaction(
         ).fetchone()
 
         if row is None:
-            return _existing_transaction_id(cursor, key, fingerprint)
+            txid = _existing_transaction_id(cursor, key, fingerprint)
+            cursor.execute("SELECT pg_logical_emit_message(true, 'banking', 'replay')")
+            return txid
 
         txid = row["transaction_id"]
         _create_participants(cursor, txid, (source, destination), fingerprint)
@@ -113,7 +123,12 @@ def create_transaction(
 
 
 def get_transaction(pool: DatabasePool, txid: UUID) -> dict[str, Any] | None:
-    with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
+    with pool.connection() as conn:
+        return read_transaction(conn, txid)
+
+
+def read_transaction(conn: Connection[TupleRow], txid: UUID) -> dict[str, Any] | None:
+    with conn.cursor(row_factory=dict_row) as cursor:
         tx = cursor.execute(
             "SELECT * FROM distributed_transactions WHERE transaction_id = %s",
             (txid,),
@@ -156,17 +171,19 @@ def public_status(tx: dict[str, Any]) -> dict[str, Any]:
 def pending_ids(pool: DatabasePool) -> list[UUID]:
     """Load unfinished transactions for the background recovery worker."""
     with pool.connection() as conn, conn.cursor(row_factory=dict_row) as cursor:
-        rows = cursor.execute("""
+        rows = cursor.execute(
+            """
             SELECT transaction_id FROM distributed_transactions
             WHERE status <> 'COMPLETED'
             ORDER BY created_at
             LIMIT 256
-            """).fetchall()
+            """
+        ).fetchall()
         return [row["transaction_id"] for row in rows]
 
 
-def set_status(pool: DatabasePool, txid: UUID, state: str) -> None:
-    with pool.connection() as conn, conn.transaction():
+def set_status(conn: Connection[TupleRow], txid: UUID, state: str) -> None:
+    with durable_transaction(conn):
         conn.execute(
             """
             UPDATE distributed_transactions
@@ -177,16 +194,15 @@ def set_status(pool: DatabasePool, txid: UUID, state: str) -> None:
         )
 
 
-def record_prepare_ack(pool: DatabasePool, txid: UUID, shard: str) -> None:
-    record_acknowledgment(pool, txid, shard, "prepare_ack_at")
+def record_prepare_ack(conn: Connection[TupleRow], txid: UUID, shard: str) -> None:
+    record_acknowledgment(conn, txid, shard, "prepare_ack_at")
 
 
-def record_decision(pool: DatabasePool, txid: UUID, decision: str) -> None:
+def record_decision(conn: Connection[TupleRow], txid: UUID, decision: str) -> None:
     state = "COMMIT_DECIDED" if decision == "COMMIT" else "ABORT_DECIDED"
 
     with (
-        pool.connection() as conn,
-        conn.transaction(),
+        durable_transaction(conn),
         conn.cursor(row_factory=dict_row) as cursor,
     ):
         row = cursor.execute(
@@ -202,6 +218,7 @@ def record_decision(pool: DatabasePool, txid: UUID, decision: str) -> None:
         existing_decision = row["decision"]
         assert_decision_not_reversed(existing_decision, decision)
         if existing_decision is not None:
+            cursor.execute("SELECT pg_logical_emit_message(true, 'banking', 'replay')")
             return
 
         cursor.execute(
@@ -218,7 +235,9 @@ def record_decision(pool: DatabasePool, txid: UUID, decision: str) -> None:
     DECISIONS.labels(decision).inc()
 
 
-def record_acknowledgment(pool: DatabasePool, txid: UUID, shard: str, column: str) -> None:
+def record_acknowledgment(
+    conn: Connection[TupleRow], txid: UUID, shard: str, column: str
+) -> None:
     """Persist a participant acknowledgment, retaining its first timestamp."""
     if column not in ("prepare_ack_at", "decision_ack_at"):
         raise ValueError("Unknown acknowledgment type")
@@ -228,16 +247,16 @@ def record_acknowledgment(pool: DatabasePool, txid: UUID, shard: str, column: st
         "SET {column} = COALESCE({column}, NOW()) "
         "WHERE transaction_id = %s AND shard_id = %s"
     ).format(column=sql.Identifier(column))
-    with pool.connection() as conn, conn.transaction():
+    with durable_transaction(conn):
         conn.execute(statement, (txid, shard))
 
 
-def record_decision_ack(pool: DatabasePool, txid: UUID, shard: str) -> None:
-    record_acknowledgment(pool, txid, shard, "decision_ack_at")
+def record_decision_ack(conn: Connection[TupleRow], txid: UUID, shard: str) -> None:
+    record_acknowledgment(conn, txid, shard, "decision_ack_at")
 
 
-def complete_if_all_acknowledged(pool: DatabasePool, txid: UUID) -> None:
-    with pool.connection() as conn, conn.transaction():
+def complete_if_all_acknowledged(conn: Connection[TupleRow], txid: UUID) -> None:
+    with durable_transaction(conn):
         conn.execute(
             """
             UPDATE distributed_transactions
@@ -252,9 +271,9 @@ def complete_if_all_acknowledged(pool: DatabasePool, txid: UUID) -> None:
         )
 
 
-def first_fault(pool: DatabasePool, label: str) -> bool:
+def first_fault(conn: Connection[TupleRow], label: str) -> bool:
     """Persist the one-shot marker before a simulated crash."""
-    with pool.connection() as conn, conn.transaction():
+    with durable_transaction(conn):
         row = conn.execute(
             """
             INSERT INTO fault_injections (name) VALUES (%s)

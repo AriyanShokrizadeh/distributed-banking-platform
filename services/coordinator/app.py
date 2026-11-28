@@ -7,16 +7,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from psycopg import Connection, Error as DatabaseError
-from psycopg.rows import TupleRow, tuple_row
-from psycopg_pool import ConnectionPool, PoolTimeout
+from psycopg import Error as DatabaseError
+from psycopg_pool import PoolTimeout
 
-from shared.api import IdempotencyKey
-from shared.auth import require_internal
-from shared.contracts import TransferRequest
-from shared.observability import observe
-from shared.settings import CoordinatorSettings
-from shared.sharding import ShardMap
 from services.coordinator.engine import Engine
 from services.coordinator.store import (
     IdempotencyConflict,
@@ -24,6 +17,13 @@ from services.coordinator.store import (
     get_transaction,
     public_status,
 )
+from shared.api import IdempotencyKey
+from shared.auth import require_internal
+from shared.contracts import TransferRequest
+from shared.database import database_pool
+from shared.observability import observe
+from shared.settings import CoordinatorSettings
+from shared.sharding import ShardMap
 
 settings = CoordinatorSettings()
 
@@ -31,13 +31,8 @@ settings = CoordinatorSettings()
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     token = settings.require_token()
-    with ConnectionPool(
-        settings.require_database_url(),
-        connection_class=Connection[TupleRow],
-        min_size=2,
-        max_size=24,
-        timeout=5,
-        kwargs={"autocommit": True, "row_factory": tuple_row},
+    with database_pool(
+        settings.require_database_url(), min_size=2, max_size=24
     ) as pool:
         shard_map = ShardMap.from_file(settings.shard_map_path)
         engine = Engine(
@@ -69,7 +64,9 @@ def live() -> dict[str, str]:
 def ready(request: Request) -> dict[str, str]:
     try:
         with request.app.state.pool.connection() as conn:
-            conn.execute("SELECT 1")
+            row = conn.execute("SELECT NOT pg_is_in_recovery()").fetchone()
+            if row is None or not row[0]:
+                raise HTTPException(503, detail="Coordinator database is not primary")
     except (DatabaseError, PoolTimeout) as exc:
         raise HTTPException(503, detail="Coordinator database unavailable") from exc
 
