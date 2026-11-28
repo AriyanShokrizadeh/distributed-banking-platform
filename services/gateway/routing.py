@@ -27,7 +27,6 @@ class ReplicaRegistry:
         with self._lock:
             if shard_id not in self.replicas:
                 raise ValueError(f"Unknown shard: {shard_id}")
-
             available = [url for url in self.replicas[shard_id] if self.health[url]]
             if not available:
                 return []
@@ -47,12 +46,16 @@ class ReplicaRegistry:
 class HealthMonitor:
     """Mark replicas ready only when their database readiness probe passes."""
 
-    def __init__(self, registry: ReplicaRegistry, client: httpx.Client, interval: float = 2) -> None:
+    def __init__(
+        self, registry: ReplicaRegistry, client: httpx.Client, interval: float = 2
+    ) -> None:
         self.registry = registry
         self.client = client
         self.interval = interval
         self._stop_event = threading.Event()
-        self._thread = threading.Thread(target=self.run, name="replica-health", daemon=True)
+        self._thread = threading.Thread(
+            target=self.run, name="replica-health", daemon=True
+        )
 
     def _is_ready(self, url: str) -> bool:
         """A failed probe never counts as a healthy banking replica."""

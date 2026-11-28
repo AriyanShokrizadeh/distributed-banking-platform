@@ -17,12 +17,18 @@ from shared.auth import internal_headers
 
 logger = logging.getLogger("banking.gateway")
 REPLICA_HEADERS = ("x-replica-id", "x-shard-id")
-UNCERTAIN_OUTCOME_MESSAGE = "Upstream unavailable. Retry using the same Idempotency-Key."
+UNCERTAIN_OUTCOME_MESSAGE = (
+    "Upstream unavailable. Retry using the same Idempotency-Key."
+)
 
 
 def gateway_response(upstream: httpx.Response) -> Response:
     """Preserve HTTP status, body and replica headers from the upstream."""
-    headers = {name: upstream.headers[name] for name in REPLICA_HEADERS if name in upstream.headers}
+    headers = {
+        name: upstream.headers[name]
+        for name in REPLICA_HEADERS
+        if name in upstream.headers
+    }
     return Response(
         content=upstream.content,
         status_code=upstream.status_code,
