@@ -1,0 +1,14 @@
+- op: add
+  path: /spec/template/spec/topologySpreadConstraints
+  value:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      minDomains: 1
+      nodeTaintsPolicy: Honor
+      labelSelector:
+        matchLabels:
+          app: gateway
+- op: replace
+  path: /spec/replicas
+  value: 2

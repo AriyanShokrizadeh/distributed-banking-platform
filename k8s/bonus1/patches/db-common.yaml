@@ -1,0 +1,11 @@
+# Applied to each PostgreSQL cluster.
+- op: replace
+  path: /spec/postgresql/synchronous/number
+  value: 2
+- op: add
+  path: /spec/affinity/nodeSelector
+  value:
+    banking-worker: "true"
+- op: add
+  path: /spec/storage/storageClass
+  value: local-path

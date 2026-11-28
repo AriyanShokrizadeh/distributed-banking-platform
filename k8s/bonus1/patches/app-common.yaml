@@ -1,0 +1,5 @@
+# Applied to Gateway, Coordinator, Bank A and Bank B.
+- op: add
+  path: /spec/template/spec/nodeSelector
+  value:
+    banking-worker: "true"

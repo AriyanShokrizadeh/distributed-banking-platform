@@ -1,0 +1,63 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: banking
+
+resources:
+  - ../..
+
+# Docker Hub images for the three services.
+images:
+  - name: banking-banking-platform
+    newName: docker.io/ariyanshokrizadeh/banking-platform
+    newTag: banking-v2
+  - name: coordinator-banking-platform
+    newName: docker.io/ariyanshokrizadeh/banking-platform
+    newTag: coordinator-v2
+  - name: gateway-banking-platform
+    newName: docker.io/ariyanshokrizadeh/banking-platform
+    newTag: gateway-v2
+
+patches:
+  # Cluster-wide defaults
+  - path: patches/db-common.yaml
+    target:
+      group: postgresql.cnpg.io
+      version: v1
+      kind: Cluster
+
+  # Application placement on worker nodes
+  - path: patches/app-common.yaml
+    target:
+      group: apps
+      version: v1
+      kind: Deployment
+
+  # Per-resource spread constraints
+  - path: patches/db-a.yaml
+    target:
+      kind: Cluster
+      name: db-a
+  - path: patches/db-b.yaml
+    target:
+      kind: Cluster
+      name: db-b
+  - path: patches/db-coordinator.yaml
+    target:
+      kind: Cluster
+      name: db-coordinator
+  - path: patches/bank-a.yaml
+    target:
+      kind: Deployment
+      name: bank-a
+  - path: patches/bank-b.yaml
+    target:
+      kind: Deployment
+      name: bank-b
+  - path: patches/gateway.yaml
+    target:
+      kind: Deployment
+      name: gateway
+  - path: patches/coordinator.yaml
+    target:
+      kind: Deployment
+      name: coordinator
