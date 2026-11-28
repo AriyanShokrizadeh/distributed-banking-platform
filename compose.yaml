@@ -35,7 +35,7 @@ x-seed: &seed
     PGPASSWORD: ${BANK_DB_PASSWORD:?Missing password}
 
 x-bank: &bank
-  image: ariyanshokrizadeh/banking-platform:banking-v1
+  image: ariyanshokrizadeh/banking-platform:banking-v2
   build:
     context: .
     dockerfile: Dockerfile
@@ -145,7 +145,7 @@ services:
 
   # Distributed transaction coordinator
   coordinator:
-    image: ariyanshokrizadeh/banking-platform:coordinator-v1
+    image: ariyanshokrizadeh/banking-platform:coordinator-v2
     container_name: coordinator
     build:
       context: .
@@ -165,7 +165,7 @@ services:
 
   # Public HTTP entry point
   gateway:
-    image: ariyanshokrizadeh/banking-platform:gateway-v1
+    image: ariyanshokrizadeh/banking-platform:gateway-v2
     container_name: gateway
     build:
       context: .
