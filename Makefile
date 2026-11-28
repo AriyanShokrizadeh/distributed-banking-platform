@@ -1,112 +1,85 @@
+BASH ?= bash
+PYTHON  ?= python
+COMPOSE ?= docker compose
+
+PIP     := $(PYTHON) -m pip
+SCRIPTS := $(PYTHON) -m scripts
+PYTEST  := $(PYTHON) -m pytest
+RUFF    := $(PYTHON) -m ruff
+BLACK   := $(PYTHON) -m black
+ISORT   := $(PYTHON) -m isort
+PYRIGHT := $(PYTHON) -m pyright
+
 .DEFAULT_GOAL := help
 
-PYTHON ?= python
-DOCKER ?= docker compose
+.PHONY: help install preflight \
+        up down ps logs \
+        unit test lint format check integration \
+        k8s a2 a3 a3-check a3-list a3-pause \
+        bonus-check bonus-help
 
-.PHONY: help install up down ps logs config \
-        unit integration lint format typecheck check \
-        failover crash-prepared crash-commit \
-        demo-sharding demo-replicas demo-concurrency demo-transfers demo-cross-shard
-
-
-# Help
 help:
-	@echo Mini Banking - Development Commands
-	@echo ===================================
-	@echo Usage: make TARGET
-	@echo Setup and Docker:
-	@echo   install          Install development dependencies
-	@echo   start            Start existing services
-	@echo   stop             Stop the running services
-	@echo   up               Build and start services
-	@echo   down             Stop services
-	@echo   ps               Show service status
-	@echo   logs             Follow service logs
-	@echo   config           Validate Compose configuration
-	@echo Tests and Quality:
-	@echo   unit             Run unit tests
-	@echo   integration      Run integration tests
-	@echo   lint             Check linting and formatting
-	@echo   format           Fix lint issues and format code
-	@echo   typecheck        Run static type checking
-	@echo   check            Run lint, typecheck and unit tests
-	@echo Fault Injection:
-	@echo   failover         Demonstrate service failover
-	@echo   crash-prepared   Simulate crash after 2PC prepare
-	@echo   crash-commit     Simulate crash during 2PC commit
+	@echo "Setup:      install preflight"
+	@echo "Docker:     up down ps logs"
+	@echo "Quality:    test lint format check integration"
+	@echo "Assignment: a2 k8s a3 a3-check a3-list a3-pause"
+	@echo "Bonus:      bonus-check bonus-help"
 
-
-
-# Setup and Docker
+# Setup
 install:
-	$(PYTHON) -m pip install -r requirements-dev.txt
+	$(PIP) install -r requirements-dev.txt
 
-start:
-	$(DOCKER) start
+preflight:
+	$(SCRIPTS) preflight
 
-stop:
-	$(DOCKER) stop
+# Docker
+up: preflight
+	$(COMPOSE) up -d --build
 
-up:
-	$(DOCKER) up -d --build
-
-down:
-	$(DOCKER) down
-
-ps:
-	$(DOCKER) ps
+down ps:
+	$(COMPOSE) $@
 
 logs:
-	$(DOCKER) logs -f
+	$(COMPOSE) logs -f
 
-config:
-	$(DOCKER) config -q
+# Quality
+unit: test
 
-
-# Tests and Quality
-unit:
-	$(PYTHON) -m pytest tests/unit -q
-
-integration: export RUN_INTEGRATION := 1
-integration:
-	$(PYTHON) -m pytest tests/integration -q
+test:
+	$(PYTEST) -q
 
 lint:
-	$(PYTHON) -m ruff check .
-	$(PYTHON) -m ruff format --check .
+	$(RUFF) check .
+	$(ISORT) --check-only .
+	$(BLACK) --check .
+	$(PYRIGHT)
 
 format:
-	$(PYTHON) -m ruff check --fix .
-	$(PYTHON) -m ruff format .
+	$(RUFF) check --fix .
+	$(ISORT) .
+	$(BLACK) .
 
-typecheck:
-	$(PYTHON) -m pyright
+check: lint test
 
-check: lint typecheck unit
+# Assignments
+a2 a3:
+	$(SCRIPTS) $@
 
+k8s: preflight
+	$(BASH) k8s/start.sh
 
-# Fault Injection
-failover:
-	$(PYTHON) scripts/demo_failover.py
+integration a3-check:
+	$(SCRIPTS) check
 
-crash-prepared:
-	$(PYTHON) scripts/demo_2pc_crash.py --point prepared
+a3-list:
+	$(SCRIPTS) a3 --list
 
-crash-commit:
-	$(PYTHON) scripts/demo_2pc_crash.py --point commit
+a3-pause:
+	$(SCRIPTS) a3 --pause
 
-# Required experiments
-demo-sharding:
-	$(PYTHON) -m scripts.demo_sharding
+# Bonus
+bonus-check:
+	$(SCRIPTS) bonus check
 
-demo-replicas:
-	$(PYTHON) -m scripts.demo_load_balancing
-
-demo-concurrency:
-	$(PYTHON) -m scripts.demo_concurrency
-
-demo-transfers:
-	$(PYTHON) -m scripts.demo_transfers
-
-demo-cross-shard:
-	$(PYTHON) -m scripts.demo_cross_shard
+bonus-help:
+	$(SCRIPTS) bonus --help
