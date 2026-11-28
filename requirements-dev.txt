@@ -1,5 +1,8 @@
 -r requirements.txt
+
 pytest>=8,<10
 ruff>=0.8,<1
+black>=25.1,<27
+isort>=6,<8
 pyright>=1.1,<2
 PyYAML>=6,<7
