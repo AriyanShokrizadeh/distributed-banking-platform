@@ -1,0 +1,51 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: db-a
+spec:
+  bootstrap:
+    initdb:
+      database: banking
+      owner: banking
+      postInitApplicationSQLRefs:
+        configMapRefs:
+          - name: db-a-init
+            key: 01_schema.sql
+          - name: db-a-init
+            key: 02_seed.sql
+          - name: db-a-init
+            key: 03_grant.sql
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: db-b
+spec:
+  bootstrap:
+    initdb:
+      database: banking
+      owner: banking
+      postInitApplicationSQLRefs:
+        configMapRefs:
+          - name: db-b-init
+            key: 01_schema.sql
+          - name: db-b-init
+            key: 02_seed.sql
+          - name: db-b-init
+            key: 03_grant.sql
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: db-coordinator
+spec:
+  bootstrap:
+    initdb:
+      database: coordinator
+      owner: coordinator
+      postInitApplicationSQLRefs:
+        configMapRefs:
+          - name: db-coordinator-init
+            key: 01_schema.sql
+          - name: db-coordinator-init
+            key: 03_grant.sql

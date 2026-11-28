@@ -1,0 +1,33 @@
+- op: add
+  path: /spec/instances
+  value: 3
+- op: add
+  path: /spec/imageName
+  value: ghcr.io/cloudnative-pg/postgresql:16.14-minimal-trixie
+- op: add
+  path: /spec/postgresql
+  value:
+    parameters:
+      max_prepared_transactions: '100'
+      synchronous_commit: 'on'
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+- op: add
+  path: /spec/affinity
+  value:
+    podAntiAffinityType: preferred
+- op: add
+  path: /spec/resources
+  value:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+- op: add
+  path: /spec/storage
+  value:
+    size: 1Gi
